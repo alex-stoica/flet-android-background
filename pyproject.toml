@@ -1,11 +1,16 @@
 [project]
 name = "background-lab-workspace"
-version = "0.0.4"
+version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["flet-android-background", "flet-android-notifications==0.11.2"]
+dependencies = [
+    "flet==1.1.4",
+    "flet-android-background",
+    "flet-android-notifications==0.12.0",
+    "msgpack==1.2.4",
+]
 
 [dependency-groups]
-dev = ["flet-cli>=0.82.0,<2.0.0"]
+dev = ["flet-cli==1.1.4"]
 
 [tool.uv.sources]
 flet-android-background = { path = "package", editable = true }

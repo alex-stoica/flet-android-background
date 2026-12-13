@@ -2,6 +2,10 @@ group = "dev.alexstoica.background"
 version = "0.0.1"
 apply plugin: "com.android.library"
 
+dependencies {
+    implementation "androidx.work:work-runtime:2.10.1"
+}
+
 android {
     namespace = "dev.alexstoica.background"
     compileSdk = 36

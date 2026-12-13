@@ -1,6 +1,6 @@
 # flet-android-background
 
-Experimental foreground tasks for Flet Android. See [Android setup](package/README.md).
+[Android setup](package/README.md) for foreground tasks and WorkManager.
 
 ```python
 import asyncio
@@ -23,7 +23,7 @@ async def main(page):
 ft.run(main)
 ```
 
-With uv, Java 17, Android SDK, and Flutter available:
+Requires uv, Java 17, Android SDK and Flutter.
 
 ```sh
 uv sync

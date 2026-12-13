@@ -1,86 +1,111 @@
 import argparse
 import io
+import json
 import os
-import re
 import shutil
-import subprocess
-import sys
 import tomllib
+import xml.etree.ElementTree as ET
 import zipfile
 from importlib.metadata import version
 from pathlib import Path
 
+from flet_android_background.android import configure_android_project
+from flet_cli.commands.build import Command
+
 ROOT = Path(__file__).resolve().parent
-release = tomllib.loads((ROOT / "package/pyproject.toml").read_text())["project"]["version"]
-parser = argparse.ArgumentParser()
-parser.add_argument("variant", choices=["standalone", "combined"])
-parser.add_argument("--wheel", type=Path)
-options = parser.parse_args()
-combined = options.variant == "combined"
-app = ROOT / "build" / options.variant
-app.mkdir(parents=True, exist_ok=True)
-(app / "main.py").write_text(f"INTEGRATED = {combined}\n" + (ROOT / "demo.py").read_text(), encoding="utf-8")
-dependencies = [f'"flet=={version("flet")}"', '"flet-android-background"']
-if options.wheel:
-    dependencies[1] = f'"flet-android-background @ {options.wheel.resolve().as_uri()}"'
-development = "" if options.wheel else f'''[tool.flet.dev_packages]
-flet-android-background = "{(ROOT / "package").as_posix()}"
-'''
-if combined:
-    dependencies.append('"flet-android-notifications==0.11.2"')
-(app / "pyproject.toml").write_text(f'''
+TITLES = {
+    "standalone": "Background Only",
+    "combined": "Background Combined",
+    "latency": "Background Latency Lab",
+    "power": "Background Power Lab",
+}
+
+
+class AndroidBuild(Command):
+    def __init__(self, parser, variant):
+        super().__init__(parser)
+        self.variant = variant
+
+    def run_flutter(self):
+        if self.variant == "combined":
+            from flet_android_notifications.patcher import patch_android_project
+            patch_android_project(self.flutter_dir)
+        configure_android_project(self.flutter_dir, service_type="dataSync")
+        if self.variant == "power":
+            manifest = self.flutter_dir / "android/app/src/main/AndroidManifest.xml"
+            tree = ET.parse(manifest)
+            activity = tree.getroot().find("application/activity")
+            activity.set("{http://schemas.android.com/apk/res/android}showWhenLocked", "true")
+            tree.write(manifest, encoding="utf-8", xml_declaration=True)
+        super().run_flutter()
+
+    def copy_build_output(self):
+        super().copy_build_output()
+        apk = self.out_dir / "app-debug.apk"
+        with zipfile.ZipFile(apk) as archive:
+            for name in archive.namelist():
+                if name.endswith((".zip", "/libpythonsitepackages.so")):
+                    with zipfile.ZipFile(io.BytesIO(archive.read(name))) as contents:
+                        if corrupt := contents.testzip():
+                            raise ValueError(f"Corrupt APK member: {name}/{corrupt}")
+        target = ROOT / "build" / f"{self.variant}.apk"
+        shutil.copyfile(apk, target.with_suffix(".apk.tmp"))
+        target.with_suffix(".apk.tmp").replace(target)
+        print(target, flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    variants = [v for v in TITLES if v in ("standalone", "combined")
+                or (ROOT / "tests" / f"android_{v}" / "main.py").is_file()]
+    parser.add_argument("variant", choices=variants)
+    parser.add_argument("--wheel", type=Path)
+    options = parser.parse_args()
+    variant = options.variant
+    app = ROOT / "build" / variant
+    app.mkdir(parents=True, exist_ok=True)
+    release = tomllib.loads((ROOT / "package/pyproject.toml").read_text())["project"]["version"]
+    if variant in ("standalone", "combined"):
+        source = f"INTEGRATED = {variant == 'combined'}\n" + (ROOT / "demo.py").read_text(encoding="utf-8")
+        (app / "main.py").write_text(source, encoding="utf-8")
+    else:
+        shutil.copyfile(ROOT / "tests" / f"android_{variant}" / "main.py", app / "main.py")
+
+    dependencies = [f'flet=={version("flet")}', f'msgpack=={version("msgpack")}']
+    development = ""
+    if options.wheel:
+        dependencies.append(f"flet-android-background @ {options.wheel.resolve().as_uri()}")
+    else:
+        dependencies.append(f"flet-android-background=={release}")
+        development = f'[tool.flet.dev_packages]\nflet-android-background = "{(ROOT / "package").as_posix()}"'
+    if variant == "combined":
+        dependencies.append(f'flet-android-notifications=={version("flet-android-notifications")}')
+    (app / "pyproject.toml").write_text(f'''
 [project]
-name = "background-{options.variant}"
+name = "background-{variant}"
 version = "{release}"
 requires-python = ">=3.11"
-dependencies = [{", ".join(dependencies)}]
+dependencies = {json.dumps(dependencies)}
 [tool.flet]
-product = "Background {"Combined" if combined else "Only"}"
-bundle_id = "dev.alexstoica.background.{options.variant}"
+product = "{TITLES[variant]}"
+bundle_id = "dev.alexstoica.background.{variant}"
 [tool.flet.compile]
 app = false
 [tool.flet.app]
 exclude = ["build", "generate.log"]
-[tool.flet.flutter.pubspec.dependency_overrides]
-jni = "1.1.0"
+[tool.flet.android.gradle_properties]
+"org.gradle.jvmargs" = "-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:ReservedCodeCacheSize=128m"
+"org.gradle.workers.max" = "2"
+"org.gradle.parallel" = "false"
+"kotlin.compiler.execution.strategy" = "in-process"
 {development}
 ''', encoding="utf-8")
-os.environ["PYTHONIOENCODING"] = "utf-8"
-print(f"Building {options.variant}; log: {app / 'generate.log'}", flush=True)
-with (app / "generate.log").open("w", encoding="utf-8") as log:
-    result = subprocess.run(
-        [sys.executable, "-m", "flet.cli", "build", "apk", "--arch", "arm64-v8a", "--no-rich-output", "--yes",
-         "--skip-flutter-doctor", "--flutter-build-args=--debug", "-v"],
-        cwd=app, stdout=log, stderr=subprocess.STDOUT,
-    )
-if result.returncode:
-    output = re.sub(r"\s+", " ", (app / "generate.log").read_text(encoding="utf-8"))
-    failures = re.findall(r"Execution failed for task '([^']+)'", output)
-    if not combined or failures != [":app:checkDebugAarMetadata"] or "requires core library desugaring" not in output:
-        raise SystemExit(f"Build failed; see {app / 'generate.log'}")
-if combined:
-    from flet_android_notifications.patcher import patch_android_project
-    patch_android_project(app / "build/flutter")
-from flet_android_background.android import configure_android_project
-configure_android_project(app / "build/flutter", service_type="dataSync")
-flutter = os.environ.get("FLUTTER_BIN") or shutil.which("flutter")
-if not flutter:
-    raise SystemExit("Set FLUTTER_BIN or add Flutter to PATH.")
-env = dict(os.environ, SERIOUS_PYTHON_APP=str(app / "build/python-app"),
-           SERIOUS_PYTHON_SITE_PACKAGES=str(app / "build/site-packages"))
-python_version = app / "build/.python-version"
-if python_version.exists():
-    env["SERIOUS_PYTHON_VERSION"] = python_version.read_text().strip()
-subprocess.run([flutter, "build", "apk", "--debug", "--build-name", release,
-                "--target-platform", "android-arm64"],
-               cwd=app / "build/flutter", env=env, check=True)
-apk = ROOT / "build" / f"{options.variant}.apk"
-shutil.copy2(app / "build/flutter/build/app/outputs/flutter-apk/app-debug.apk", apk)
-with zipfile.ZipFile(apk) as archive:
-    for name in archive.namelist():
-        if not name.endswith((".zip", "/libpythonsitepackages.so")):
-            continue
-        with zipfile.ZipFile(io.BytesIO(archive.read(name))) as contents:
-            if contents.testzip() is not None:
-                raise RuntimeError(f"Corrupt {name} archive")
-print(apk)
+
+    os.chdir(app)
+    parser = argparse.ArgumentParser()
+    command = AndroidBuild(parser, variant)
+    arch = ["arm64-v8a", "x86_64"] if variant in ("combined", "power") else ["arm64-v8a"]
+    command.handle(parser.parse_args([
+        "apk", "--arch", *arch, "--yes", "--log-format", "plain",
+        "--skip-flutter-doctor", "--flutter-build-args=--debug", "-v",
+    ]))

@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 
 from .service import ForegroundService
+from .jobs import AndroidEvent, Handler, RetryWork, WorkItem, WorkSpec, WorkState
 
 Callback = Callable[[], Awaitable[None]]
 
@@ -104,3 +105,77 @@ class BackgroundTask:
                 if self._work is not None:
                     self._work.cancel()
                 await asyncio.shield(self._task)
+
+
+class BackgroundTasks:
+    def __init__(self, service=None, **notification):
+        self._runner = BackgroundTask(service)
+        self.service = self._runner.service
+        self._notification = notification
+        self._tasks = {}
+        self.errors = {}
+        self._empty = asyncio.Event()
+        self._lock = asyncio.Lock()
+
+    @property
+    def running(self):
+        return tuple(self._tasks)
+
+    async def start(self, name: str, work: Callback) -> bool:
+        async with self._lock:
+            if name in self._tasks:
+                return False
+            if not self._tasks:
+                await self._runner.stop()
+                self._empty.clear()
+                ready = asyncio.Event()
+                await self._runner.start(lambda: self._watch(ready), **self._notification)
+                starting = asyncio.create_task(ready.wait())
+                try:
+                    await asyncio.wait((starting, self._runner._task),
+                                       return_when=asyncio.FIRST_COMPLETED)
+                except asyncio.CancelledError:
+                    await self._runner.stop()
+                    raise
+                finally:
+                    starting.cancel()
+                if not ready.is_set() or self._runner._work.done():
+                    raise RuntimeError("Service stopped before startup")
+            elif self._runner._work.cancelling():
+                raise RuntimeError("Service is stopping")
+            self.errors.pop(name, None)
+            task = asyncio.create_task(self._runner._invoke(work))
+            self._tasks[name] = task
+            task.add_done_callback(lambda done: self._finished(name, done))
+            return True
+
+    def _finished(self, name, task):
+        if not task.cancelled() and task.exception() is not None:
+            self.errors[name] = task.exception()
+        self._tasks.pop(name, None)
+        if not self._tasks:
+            self._empty.set()
+
+    async def _watch(self, ready):
+        ready.set()
+        try:
+            await self._empty.wait()
+        finally:
+            tasks = list(self._tasks.values())
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def stop(self, name=None):
+        async with self._lock:
+            tasks = list(self._tasks.values()) if name is None else [self._tasks.get(name)]
+            for task in tasks:
+                if task:
+                    task.cancel()
+            await asyncio.gather(*(t for t in tasks if t), return_exceptions=True)
+            if not self._tasks:
+                await self._runner.stop()
+
+    async def on_session_close(self, event=None):
+        await self._runner.on_session_close(event)
+        await self.stop()

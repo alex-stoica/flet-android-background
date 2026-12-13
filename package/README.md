@@ -1,13 +1,13 @@
 # flet-android-background
 
-Experimental; no process-death recovery. Pip install.
+Experimental.
 
-Create `BackgroundTask` per page; set `page.on_close = task.on_session_close`.
-Use `await task.start(work, enable_wifi_lock=True)` and `await task.stop()`.
-WifiLock: default off; released on exit. Android 14+: foreground/screen-on only;
-Power policies apply. `WAKE_LOCK` bundled.
+Per-page `BackgroundTask` ends with process. `page.on_close=task.on_session_close`.
+`await task.start(work, enable_wifi_lock=True)` holds optional WifiLock until exit. Android 14+ foreground/screen-on. Power-limited. Bundled `WAKE_LOCK`.
+`await task.stop()`.
 
-Before building:
+WorkManager `await task.service.enqueue_work("jobs:sync")`.
+Prebuild:
 
 ```python
 from flet_android_background.android import configure_android_project
@@ -15,4 +15,4 @@ from flet_android_background.android import configure_android_project
 configure_android_project(path, service_type="dataSync")
 ```
 
-Types: `dataSync`, `shortService`, `specialUse` (requires `subtype`). Time limits apply.
+Timed `dataSync`, `shortService`, `specialUse` (`subtype`).

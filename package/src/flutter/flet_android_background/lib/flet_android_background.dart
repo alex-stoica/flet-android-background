@@ -1,5 +1,6 @@
 import 'package:flet/flet.dart';
 import 'package:flutter/services.dart';
+import 'src/worker_stub.dart' if (dart.library.io) 'src/python_worker.dart';
 
 class Extension extends FletExtension {
   @override
@@ -31,6 +32,9 @@ class BackgroundService extends FletService {
   }
 
   Future<dynamic> invoke(String method, dynamic arguments) async {
+    if (const {'background_doctor', 'enqueue_work', 'notification_work', 'calendar', 'android_event', 'enqueue_chain'}.contains(method)) {
+      arguments = {...?arguments, 'dispatcher': workerHandle()};
+    }
     if (method == 'start') {
       if (owner != null) return {'error': 'A background task already owns this service'};
       owner = this;

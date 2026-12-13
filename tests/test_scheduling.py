@@ -1,0 +1,90 @@
+import asyncio
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from flet_android_background import BackgroundTasks, ForegroundService, WorkSpec
+
+
+class SchedulingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_parallel(self):
+        service = AsyncMock()
+        group = BackgroundTasks(service, title="Group")
+        for name in ("sync", "export"):
+            self.assertTrue(await group.start(name, asyncio.Event().wait))
+        self.assertFalse(await group.start("sync", asyncio.Event().wait))
+        service.start_foreground_service.assert_awaited_once_with(title="Group")
+        await group.stop("sync")
+        self.assertEqual(group.running, ("export",))
+        service.stop_foreground_service.assert_not_called()
+        await group.stop()
+        service.stop_foreground_service.assert_awaited_once()
+        self.assertEqual(group.running, ())
+
+    async def test_failed_member_and_native_stop(self):
+        from types import SimpleNamespace
+        service = AsyncMock()
+        service._owner = "owner"
+        group = BackgroundTasks(service)
+        await group.start("healthy", asyncio.Event().wait)
+        await group.start("failed", AsyncMock(side_effect=RuntimeError("test")))
+        await asyncio.sleep(.01)
+        self.assertIsInstance(group.errors["failed"], RuntimeError)
+        self.assertEqual(group.running, ("healthy",))
+        await service.on_stopped(SimpleNamespace(data="owner"))
+        self.assertEqual(group.running, ())
+
+    async def test_session_close(self):
+        service = AsyncMock()
+        group = BackgroundTasks(service)
+        await group.start("one", asyncio.Event().wait)
+        await group.start("two", asyncio.Event().wait)
+        await group.on_session_close()
+        self.assertEqual(group.running, ())
+        service.stop_foreground_service.assert_not_called()
+        with self.assertRaises(RuntimeError):
+            await group.start("closed", asyncio.Event().wait)
+
+    async def test_constraints_chain_and_calendar(self):
+        service = ForegroundService()
+        service._call = AsyncMock()
+        with patch("flet_android_background.service.runtime_context", return_value={}):
+            await service.enqueue_work("jobs:handle", unique_name="u", requires_charging=True,
+                                       requires_wifi=True, battery_not_low=True)
+            args = service._call.await_args.kwargs
+            self.assertEqual(args["unique"], "u")
+            self.assertTrue(args["charging"] and args["wifi"] and args["battery"])
+            await service.enqueue_chain([dict(handler="jobs:handle", delay_seconds=i) for i in (0, 3)])
+            self.assertEqual([s["delay_ms"] for s in service._call.await_args.kwargs["steps"]], [0, 3000])
+            await service.schedule_calendar("c", "jobs:handle", hour=7, minute=0, timezone="UTC", weekdays=[6, 0, 0])
+            self.assertEqual(service._call.await_args.kwargs["days"], [0, 6])
+            await service.on_android_event("boot", None)
+            self.assertIsNone(service._call.await_args.kwargs["handler"])
+
+    async def test_shared_spec(self):
+        spec = WorkSpec("jobs:handle", {"tag": "x"}, requires_wifi=True, delay_seconds=1.5)
+        service = ForegroundService()
+        service._call = AsyncMock()
+        with patch("flet_android_background.service.runtime_context", return_value={}):
+            await service.submit(spec)
+            args = service._call.await_args.kwargs
+            await service.enqueue_chain([spec])
+            self.assertEqual(service._call.await_args.kwargs["steps"], [spec.arguments()])
+            self.assertEqual(args, spec.arguments() | {"runtime": {}})
+            self.assertTrue(args["wifi"])
+            self.assertEqual(args["delay_ms"], 1500)
+
+    async def test_reject_invalid(self):
+        service = ForegroundService()
+        service._call = AsyncMock()
+        for opts in (dict(hour=24), dict(minute=-1), dict(weekdays=[]), dict(weekdays=[7]),
+                     dict(missed="catch_up"), dict(timezone=""), dict(grace_seconds=-1)):
+            with self.assertRaises(ValueError):
+                await service.schedule_calendar("c", "jobs:go", **(dict(hour=0, minute=0, timezone="UTC") | opts))
+        for opts in (dict(unique_name=" "), dict(requires_wifi=1), dict(battery_not_low=None)):
+            with self.assertRaises((ValueError, TypeError)):
+                await service.enqueue_work("jobs:go", **opts)
+        with self.assertRaises(ValueError):
+            await service.enqueue_chain([])
+        with self.assertRaises(ValueError):
+            await service.on_android_event("unknown", None)
+        service._call.assert_not_called()

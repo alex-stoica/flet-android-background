@@ -1,8 +1,83 @@
+from collections.abc import Iterable
+from typing import Literal
+
 import flet as ft
+
+from .jobs import AndroidEvent, Handler, WorkSpec, WorkState, handler_name, runtime_context
+
+
+class _Scheduling:
+    async def enqueue_work(self, handler: Handler, payload: dict | None = None, *, delay_seconds: float = 0,
+                           requires_network: bool = False, max_attempts: int = 3, unique_name: str | None = None,
+                           requires_wifi: bool = False, requires_charging: bool = False,
+                           battery_not_low: bool = False) -> str:
+        """Queue handler(WorkItem). Return its ID."""
+        spec = WorkSpec(handler, payload, delay_seconds=delay_seconds, max_attempts=max_attempts,
+                        requires_network=requires_network, requires_wifi=requires_wifi,
+                        requires_charging=requires_charging, battery_not_low=battery_not_low)
+        return await self.submit(spec, unique_name=unique_name)
+
+    async def submit(self, spec: WorkSpec, *, unique_name: str | None = None) -> str:
+        options = spec.arguments()
+        if unique_name is not None:
+            options["unique"] = _name(unique_name)
+        return await self._call("enqueue_work", **options, runtime=runtime_context())
+
+    async def enqueue_chain(self, steps: Iterable[WorkSpec | dict], *, unique_name: str | None = None) -> list[str]:
+        jobs = [(WorkSpec(**step) if isinstance(step, dict) else step).arguments() for step in steps]
+        if not jobs:
+            raise ValueError("Empty chain")
+        return await self._call("enqueue_chain", steps=jobs, runtime=runtime_context(),
+                                unique=_name(unique_name) if unique_name is not None else None)
+
+    async def on_android_event(self, event: AndroidEvent, handler: Handler | None, payload: dict | None = None) -> None:
+        if event not in ("boot", "time_changed", "timezone_changed", "locale_changed"):
+            raise ValueError("Unsupported Android event")
+        if payload is not None and not isinstance(payload, dict):
+            raise TypeError("payload must be a dictionary")
+        spec = WorkSpec(handler, payload).arguments() if handler is not None else {}
+        await self._call("android_event", event=event, runtime=runtime_context(),
+                                handler=spec.get("handler"), payload=spec.get("payload", "{}"))
+
+    async def schedule_calendar(self, name: str, handler: Handler, payload: dict | None = None, *,
+                                hour: int, minute: int,
+                                timezone: str, weekdays: Iterable[int] = range(7),
+                                missed: Literal["run_once", "skip"] = "run_once",
+                                grace_seconds: int = 900, max_attempts: int = 3) -> str:
+        """Skip DST gaps and use the first instant of repeated local times."""
+        days = list(weekdays)
+        if not days or any(type(d) is not int or d not in range(7) for d in days):
+            raise ValueError("weekdays must use Monday=0 through Sunday=6")
+        if type(hour) is not int or hour not in range(24) or type(minute) is not int or minute not in range(60):
+            raise ValueError("Invalid local time")
+        if not isinstance(timezone, str) or not timezone or len(timezone) > 128:
+            raise ValueError("Specify an IANA timezone")
+        if missed not in ("skip", "run_once") or type(grace_seconds) is not int or not 0 <= grace_seconds <= 86400:
+            raise ValueError("Invalid missed job policy or grace period")
+        return await self._call("calendar", name=_name(name), hour=hour, minute=minute,
+                                zone=timezone, days=sorted(set(days)), missed=missed,
+                                grace=grace_seconds, runtime=runtime_context(),
+                                **WorkSpec(handler, payload, max_attempts=max_attempts).arguments())
+
+    async def cancel_calendar(self, name: str) -> None:
+        await self._call("cancel_calendar", name=_name(name))
+
+    async def background_doctor(self) -> dict:
+        return await self._call("background_doctor", runtime=runtime_context())
+
+    async def work_state(self, work_id: str) -> WorkState | None:
+        return await self._call("work_state", id=work_id)
+
+    async def cancel_work(self, work_id: str) -> None:
+        await self._call("cancel_work", id=work_id)
+
+    async def configure_notification_work(self, handler, action_ids, dismissals=False):
+        return await self._call("notification_work", handler=handler_name(handler) if handler is not None else None,
+                                actions=list(action_ids), dismissals=dismissals, runtime=runtime_context())
 
 
 @ft.control("flet_android_background")
-class ForegroundService(ft.Service):
+class ForegroundService(_Scheduling, ft.Service):
     on_stopped: ft.ControlEventHandler | None = None
     _owner: str | None = None
 
@@ -37,3 +112,9 @@ class ForegroundService(ft.Service):
 
     async def stop_foreground_service(self):
         await self._call("stop")
+
+
+def _name(value):
+    if not isinstance(value, str) or not value.strip() or len(value) > 160:
+        raise ValueError("Expected a nonempty name up to 160 characters")
+    return value

@@ -17,6 +17,14 @@ public class BackgroundPlugin implements FlutterPlugin, ActivityAware,
         MethodChannel.MethodCallHandler, RequestPermissionsResultListener {
     private Context context;
     private MethodChannel channel;
+    private MethodChannel outcomes;
+    private static final ArrayList<MethodChannel> listeners = new ArrayList<>();
+
+    static void replay() {
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            for (MethodChannel target : listeners) target.invokeMethod("replay", null);
+        });
+    }
     private ActivityPluginBinding binding;
     private MethodChannel.Result permission;
     private MethodChannel.Result starting;
@@ -28,11 +36,28 @@ public class BackgroundPlugin implements FlutterPlugin, ActivityAware,
         context = engine.getApplicationContext();
         channel = new MethodChannel(engine.getBinaryMessenger(), "flet_android_background");
         channel.setMethodCallHandler(this);
+        outcomes = new MethodChannel(engine.getBinaryMessenger(), "flet_android_background/outcomes");
+        listeners.add(outcomes);
     }
 
     @Override public void onMethodCall(MethodCall call, MethodChannel.Result result) {
         try {
             switch (call.method) {
+                case "background_doctor":
+                case "android_event":
+                case "calendar":
+                case "cancel_calendar":
+                case "enqueue_chain":
+                case "pending_notifications":
+                case "ack_notification":
+                case "notification_bridge":
+                case "enqueue_work":
+                case "cancel_work":
+                case "work_state":
+                case "notification_work":
+                case "dispatch_notification":
+                    PersistentWork.handle(context, call, result);
+                    break;
                 case "permission":
                     if (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(
                             Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
@@ -127,6 +152,7 @@ public class BackgroundPlugin implements FlutterPlugin, ActivityAware,
     }
     @Override public void onDetachedFromEngine(FlutterPluginBinding engine) {
         onDetachedFromActivity();
+        listeners.remove(outcomes);
         channel.setMethodCallHandler(null);
         channel = null;
         if (TaskService.owner == this) {
