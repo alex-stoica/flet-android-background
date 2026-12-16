@@ -84,11 +84,20 @@ class BackgroundTask:
 
     async def stop(self) -> None:
         """Cancel work and await cleanup once."""
+        await self._stop()
+
+    async def _stop(self, event=None):
         async with self._lock:
-            if self.running:
-                if self._work is not None:
-                    self._work.cancel()
-                await asyncio.shield(self._task)
+            if event is not None and event.data != self.service._owner:
+                return
+            supervisor = self._task
+            if not self.running or supervisor is asyncio.current_task():
+                return
+            if self._work is not None and not self._work.cancelling():
+                self._work.cancel()
+            if self._work is asyncio.current_task():
+                return
+        await asyncio.shield(supervisor)
 
     def _check_session(self):
         if self._session_closed:
@@ -100,11 +109,7 @@ class BackgroundTask:
         await self.stop()
 
     async def _stopped(self, event):
-        async with self._lock:
-            if event.data == self.service._owner and self.running:
-                if self._work is not None:
-                    self._work.cancel()
-                await asyncio.shield(self._task)
+        await self._stop(event)
 
 
 class BackgroundTasks:

@@ -59,6 +59,8 @@ class WorkSpec:
                 options[key] = value
         handler = handler_name(self.handler)
         payload = json.dumps(self.payload or {}, allow_nan=False)
+        if json.loads(payload) != (self.payload or {}):
+            raise ValueError("payload must round-trip as JSON with string keys")
         if len(payload) + len(handler.encode("utf-8")) > 9 * 1024:
             raise ValueError("WorkManager handler and JSON exceed 9 KiB")
         return dict(handler=handler, payload=payload,

@@ -3,6 +3,8 @@ name: Publish to PyPI
 on:
   push:
     tags: ["v*"]
+    branches: ["ci/**"]
+  pull_request:
 
 permissions:
   contents: read
@@ -16,6 +18,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check release version
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: >-
@@ -29,7 +32,36 @@ jobs:
           python -m twine check dist/*
           python -m pip install dist/*.whl
           python -m unittest discover -s tests -v
+      - name: Resolve matching Flutter SDK
+        id: versions
+        run: python -c "from flet.version import flutter_version; print('flutter=' + flutter_version)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ steps.versions.outputs.flutter }}
+      - name: Verify packaged lifecycle and Android plugin
+        run: |
+          python -m zipfile -e dist/*.whl "$RUNNER_TEMP/wheel"
+          plugin="$RUNNER_TEMP/wheel/flutter/flet_android_background"
+          test -f "$plugin/pubspec.yaml"
+          sed -i "s|path: .*|path: $plugin|" tests/flutter/pubspec.yaml
+          (cd tests/flutter && flutter test)
+          flutter create --platforms android --no-pub "$RUNNER_TEMP/worker_check"
+          cd "$RUNNER_TEMP/worker_check"
+          sed -i "/^dependencies:/a\  flet_android_background:\n    path: $plugin" pubspec.yaml
+          printf '\ndependency_overrides:\n  jni: 1.1.0\n' >> pubspec.yaml
+          flutter pub get
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = maxOf(24, flutter.minSdkVersion)/' android/app/build.gradle.kts
+          export SERIOUS_PYTHON_SITE_PACKAGES="$RUNNER_TEMP/site-packages"
+          mkdir -p "$SERIOUS_PYTHON_SITE_PACKAGES/arm64-v8a"
+          cp -r "$RUNNER_TEMP/wheel/flet_android_background" "$SERIOUS_PYTHON_SITE_PACKAGES/arm64-v8a/"
+          (cd android && bash gradlew :flet_android_background:assembleDebug)
       - name: Publish
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           password: ${{ secrets.PYPI_API_TOKEN }}

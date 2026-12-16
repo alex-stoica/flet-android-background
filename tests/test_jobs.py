@@ -18,6 +18,14 @@ def retry(item):
 
 
 class PersistentWorkTests(unittest.IsolatedAsyncioTestCase):
+    def test_payload_round_trip(self):
+        from flet_android_background.jobs import WorkSpec
+        for payload in ({1: "A", "1": "B"}, {"nested": [{1: "A"}]}, {"pair": (1, 2)}):
+            with self.subTest(payload=payload), self.assertRaises((ValueError, TypeError)):
+                WorkSpec(finish, payload).arguments()
+        valid = {"items": [{"1": False, "data": [None, 42]}]}
+        self.assertEqual(json.loads(WorkSpec(finish, valid).arguments()["payload"]), valid)
+
     def test_handler_reference(self):
         self.assertEqual(handler_name(finish), f"{__name__}:finish")
         for invalid in ("__main__:handler", "pkg:object.method", lambda: None, None):

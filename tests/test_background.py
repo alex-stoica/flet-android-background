@@ -25,6 +25,17 @@ class BackgroundTaskTests(unittest.IsolatedAsyncioTestCase):
         self.service.stop_foreground_service.assert_awaited_once()
         self.assertFalse(self.runner.running)
 
+    async def test_cleanup_can_stop_its_own_runner(self):
+        for native in (False, True):
+            with self.subTest(native=native):
+                self.service.stop_foreground_service.reset_mock()
+                await self.runner.start(asyncio.Event().wait, on_stop=self.runner.stop)
+                stop = self.runner._stopped(SimpleNamespace(data="current")) if native else self.runner.stop()
+                await asyncio.wait_for(stop, 1)
+                self.assertFalse(self.runner.running)
+                self.assertIsNone(self.runner.error)
+                self.service.stop_foreground_service.assert_awaited_once()
+
     async def test_completion_cleans_up(self):
         cleanup = AsyncMock()
         await self.runner.start(AsyncMock(), on_stop=cleanup)
