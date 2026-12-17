@@ -72,8 +72,15 @@ class _Scheduling:
         await self._call("cancel_work", id=work_id)
 
     async def configure_notification_work(self, handler, action_ids, dismissals=False):
+        if isinstance(action_ids, (str, bytes)):
+            raise ValueError("Pass a collection of action IDs")
+        actions = list(action_ids)
+        if any(not isinstance(action, str) or not action.strip() for action in actions):
+            raise ValueError("Expected nonempty action IDs")
+        if type(dismissals) is not bool:
+            raise TypeError("dismissals must be a bool")
         return await self._call("notification_work", handler=handler_name(handler) if handler is not None else None,
-                                actions=list(action_ids), dismissals=dismissals, runtime=runtime_context())
+                                actions=actions, dismissals=dismissals, runtime=runtime_context())
 
 
 @ft.control("flet_android_background")
@@ -96,8 +103,8 @@ class ForegroundService(_Scheduling, ft.Service):
                                        enable_cpu_lock: bool = False,
                                        cpu_lock_timeout: int = 3600):
         """CPU lock expires after 1–21600 seconds and stops the service."""
-        if notification_id <= 0:
-            raise ValueError("notification_id must be positive")
+        if type(notification_id) is not int or not 1 <= notification_id <= 2147483647:
+            raise ValueError("notification_id must be a positive 32-bit integer")
         if not isinstance(enable_wifi_lock, bool):
             raise TypeError("enable_wifi_lock must be a bool")
         if not isinstance(enable_cpu_lock, bool):

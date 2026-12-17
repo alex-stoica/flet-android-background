@@ -74,7 +74,7 @@ public final class PythonWorker extends Worker {
             WorkEvents.record(context, id, attempt, "success");
             return Result.success();
         }
-        if ((notification || "retry".equals(outcome)) && attempt < limit) {
+        if (shouldRetry(outcome, notification, attempt, limit)) {
             WorkEvents.record(context, id, attempt, "retry");
             return Result.retry();
         }
@@ -85,6 +85,10 @@ public final class PythonWorker extends Worker {
             BackgroundPlugin.replay();
         }
         return Result.failure();
+    }
+
+    static boolean shouldRetry(String outcome, boolean notification, int attempt, int limit) {
+        return attempt < limit && !"success".equals(outcome) && (notification || "retry".equals(outcome));
     }
 
     private void runBound(int attempt) throws Exception {

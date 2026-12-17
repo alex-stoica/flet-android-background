@@ -21,6 +21,14 @@ public class TaskService extends Service {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable expireCpuLock = this::stopSelf;
 
+    static int notificationId(Object value) {
+        if (value instanceof Integer || value instanceof Long) {
+            long id = ((Number) value).longValue();
+            if (id > 0 && id <= Integer.MAX_VALUE) return (int) id;
+        }
+        throw new IllegalArgumentException("Expected a positive 32-bit notification ID");
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (owner == null || intent == null || "stop".equals(intent.getAction())) {
             stopSelf();

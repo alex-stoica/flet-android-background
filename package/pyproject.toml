@@ -1,6 +1,6 @@
 [project]
 name = "flet-android-background"
-version = "0.1.1"
+version = "0.1.2"
 description = "Headless Python jobs with WorkManager and foreground tasks for Flet Android"
 readme = "README.md"
 license = "MIT"
@@ -13,6 +13,7 @@ classifiers = ["Development Status :: 3 - Alpha"]
 Homepage = "https://github.com/alex-stoica/flet-android-background"
 Repository = "https://github.com/alex-stoica/flet-android-background"
 Issues = "https://github.com/alex-stoica/flet-android-background/issues"
+"WorkManager example" = "https://github.com/alex-stoica/flet-android-background/tree/main/examples/worker"
 
 [build-system]
 requires = ["hatchling<1.32"]

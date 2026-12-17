@@ -166,18 +166,33 @@ class BackgroundTasks:
         try:
             await self._empty.wait()
         finally:
-            tasks = list(self._tasks.values())
-            for task in tasks:
+            await self._cancel(tuple(self._tasks.values()))
+
+    async def _cancel(self, tasks):
+        current = asyncio.current_task()
+        member = current in self._tasks.values()
+        pending = []
+        for task in tasks:
+            if task is current:
+                continue
+            if not task.cancelling():
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            elif member:
+                continue
+            pending.append(task)
+        if current in tasks and not current.cancelling():
+            current.cancel()
+            await asyncio.sleep(0)
+        if pending:
+            await asyncio.wait(pending)
 
     async def stop(self, name=None):
         async with self._lock:
-            tasks = list(self._tasks.values()) if name is None else [self._tasks.get(name)]
-            for task in tasks:
-                if task:
-                    task.cancel()
-            await asyncio.gather(*(t for t in tasks if t), return_exceptions=True)
+            if name is not None and name not in self._tasks:
+                return
+            tasks = tuple(self._tasks.values()) if name is None else (self._tasks[name],)
+        await self._cancel(tasks)
+        async with self._lock:
             if not self._tasks:
                 await self._runner.stop()
 

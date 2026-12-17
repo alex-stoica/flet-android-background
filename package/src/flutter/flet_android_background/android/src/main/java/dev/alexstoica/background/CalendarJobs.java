@@ -77,29 +77,36 @@ final class CalendarJobs {
     }
 
     static long next(JSONObject spec, long after) throws Exception {
-        String zone = spec.getString("zone");
+        JSONArray days = spec.getJSONArray("days");
+        int weekdays = 0;
+        for (int i = 0; i < days.length(); i++) {
+            int day = days.getInt(i);
+            if (day < 0 || day > 6) throw new IllegalArgumentException("Invalid weekday");
+            weekdays |= 1 << day;
+        }
+        return next(spec.getString("zone"), spec.getInt("hour"), spec.getInt("minute"), weekdays, after);
+    }
+
+    static long next(String zone, int hour, int minute, int weekdays, long after) {
         if (!Arrays.asList(TimeZone.getAvailableIDs()).contains(zone)) throw new IllegalArgumentException("Invalid timezone");
         TimeZone tz = TimeZone.getTimeZone(zone);
         Calendar wall = Calendar.getInstance(TimeZone.getTimeZone("UTC"), java.util.Locale.US);
         wall.setTimeInMillis(after + tz.getOffset(after));
-        wall.set(Calendar.HOUR_OF_DAY, spec.getInt("hour"));
-        wall.set(Calendar.MINUTE, spec.getInt("minute"));
+        wall.set(Calendar.HOUR_OF_DAY, hour);
+        wall.set(Calendar.MINUTE, minute);
         wall.set(Calendar.SECOND, 0);
         wall.set(Calendar.MILLISECOND, 0);
-        JSONArray days = spec.getJSONArray("days");
         long day = TimeUnit.DAYS.toMillis(1);
         for (int i = 0; i <= 14; i++, wall.add(Calendar.DATE, 1)) {
             int weekday = (wall.get(Calendar.DAY_OF_WEEK) + 5) % 7;
-            for (int j = 0; j < days.length(); j++) {
-                if (days.getInt(j) != weekday) continue;
-                long local = wall.getTimeInMillis();
-                long first = Long.MAX_VALUE;
-                for (long sample : new long[]{local - day, local, local + day}) {
-                    long instant = local - tz.getOffset(sample);
-                    if (instant + tz.getOffset(instant) == local) first = Math.min(first, instant);
-                }
-                if (first != Long.MAX_VALUE && first > after) return first;
+            if ((weekdays & (1 << weekday)) == 0) continue;
+            long local = wall.getTimeInMillis();
+            long first = Long.MAX_VALUE;
+            for (long sample : new long[]{local - day, local, local + day}) {
+                long instant = local - tz.getOffset(sample);
+                if (instant + tz.getOffset(instant) == local) first = Math.min(first, instant);
             }
+            if (first != Long.MAX_VALUE && first > after) return first;
         }
         throw new IllegalArgumentException("No matching weekday");
     }

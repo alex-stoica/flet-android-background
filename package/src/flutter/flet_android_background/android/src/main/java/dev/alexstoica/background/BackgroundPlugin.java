@@ -76,7 +76,7 @@ public class BackgroundPlugin implements FlutterPlugin, ActivityAware,
                         break;
                     }
                     Intent intent = new Intent(context, TaskService.class)
-                        .putExtra("id", ((Number) call.argument("id")).intValue())
+                        .putExtra("id", TaskService.notificationId(call.argument("id")))
                         .putExtra("title", (String) call.argument("title"))
                         .putExtra("body", (String) call.argument("body"))
                         .putExtra("enable_wifi_lock", Boolean.TRUE.equals(call.argument("enable_wifi_lock")))
