@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import tempfile
@@ -9,7 +10,13 @@ from flet_android_background import ForegroundService, RetryWork, WorkItem
 from flet_android_background.jobs import handler_name, run_worker
 
 
+def generate(item):
+    yield item
+
+
 async def finish(item):
+    await asyncio.sleep(0)
+    Path(os.environ["FLET_PYTHON_WORK_RESULT"]).with_suffix(".ran").touch()
     assert item == WorkItem("id", 2, {"text": "é"})
 
 
@@ -28,19 +35,21 @@ class PersistentWorkTests(unittest.IsolatedAsyncioTestCase):
 
     def test_handler_reference(self):
         self.assertEqual(handler_name(finish), f"{__name__}:finish")
-        for invalid in ("__main__:handler", "pkg:object.method", lambda: None, None):
+        for invalid in (generate, "__main__:handler", "pkg:object.method", lambda: None, None):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 handler_name(invalid)
 
     def test_worker_outcomes(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "result"
-            for name, outcome in (("finish", "success"), ("retry", "retry"), ("absent", "failure")):
+            for name, outcome in (("finish", "success"), ("retry", "retry"), ("absent", "failure"), ("generate", "failure")):
                 job = {"id": "id", "attempt": 2, "handler": f"{__name__}:{name}",
                        "payload": json.dumps({"text": "é"})}
                 env = {"FLET_PYTHON_WORK": json.dumps(job), "FLET_PYTHON_WORK_RESULT": str(path)}
                 with patch.dict(os.environ, env), patch("traceback.print_exc"):
                     run_worker()
+                if name == "finish":
+                    self.assertTrue(path.with_suffix(".ran").exists())
                 self.assertEqual(path.read_text(), outcome)
                 self.assertFalse(path.with_suffix(".tmp").exists())
 

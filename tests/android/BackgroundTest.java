@@ -20,6 +20,12 @@ public class BackgroundTest {
         assertFalse(PythonWorker.shouldRetry("retry", true, 2, 2));
     }
 
+    @Test public void redeliveryPreservesCalendarDecision() {
+        assertFalse(CalendarJobs.replay(100, 100, false));
+        assertTrue(CalendarJobs.replay(100, 100, true));
+        assertFalse(CalendarJobs.replay(200, 100, true));
+    }
+
     @Test public void sundaySkipsGapAndNeverRepeatsOverlap() {
         int sunday = 1 << 6;
         String zone = "America/New_York";

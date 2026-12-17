@@ -40,7 +40,7 @@ final class CalendarJobs {
 
     private static void save(Context context, String key, String generation) {
         if (!PersistentWork.preferences(context).edit().putString(key, generation)
-                .remove("advanced:" + key).commit())
+                .remove("advanced:" + key).remove("allowed:" + key).commit())
             throw new IllegalStateException("Could not save calendar");
     }
 
@@ -58,11 +58,18 @@ final class CalendarJobs {
         long due = data.getLong("due", 0);
         String marker = "advanced:calendar:" + spec.getString("name");
         android.content.SharedPreferences prefs = PersistentWork.preferences(context);
-        if (prefs.getLong(marker, -1) >= due) return true;
+        String decision = "allowed:calendar:" + spec.getString("name");
+        boolean allowed = !"skip".equals(spec.getString("missed")) || now - due <= spec.getLong("grace") * 1000;
+        long advanced = prefs.getLong(marker, -1);
+        if (advanced >= due) return replay(advanced, due, prefs.getBoolean(decision, allowed));
         enqueue(context, spec, data, Math.max(now, due));
-        if (!prefs.edit().putLong(marker, due).commit())
+        if (!prefs.edit().putLong(marker, due).putBoolean(decision, allowed).commit())
             throw new IllegalStateException("Cannot record calendar advance");
-        return !"skip".equals(spec.getString("missed")) || now - due <= spec.getLong("grace") * 1000;
+        return allowed;
+    }
+
+    static boolean replay(long advanced, long due, boolean allowed) {
+        return advanced == due && allowed;
     }
 
     private static String enqueue(Context context, JSONObject spec, Data data, long after) throws Exception {

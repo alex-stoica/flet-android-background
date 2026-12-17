@@ -10,14 +10,24 @@ Callback = Callable[[], Awaitable[None]]
 class BackgroundTask:
     """Run one cooperative task. Process death ends execution without restart."""
 
+    _cleanup_timeout = 5.0
+
     def __init__(self, service: ForegroundService | None = None):
-        self.service = service or ForegroundService()
-        self.service.on_stopped = self._stopped
+        self._cleanup = None
         self.error: Exception | None = None
         self._task: asyncio.Task[None] | None = None
         self._work: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
         self._session_closed = False
+        if service is None:
+            self.service = ForegroundService(on_stopped=self._stopped)
+        else:
+            if isinstance(getattr(service.on_stopped, "__self__", None), BackgroundTask):
+                raise ValueError("ForegroundService already belongs to a BackgroundTask")
+            self.service = service
+            service.on_stopped = self._stopped
+            if isinstance(service, ForegroundService) and service.parent is not None:
+                service.update()
 
     @property
     def running(self) -> bool:
@@ -72,7 +82,7 @@ class BackgroundTask:
         finally:
             try:
                 if on_stop is not None:
-                    await on_stop()
+                    await self._finish_callback(on_stop)
             except Exception as exc:
                 self.error = self.error or exc
             finally:
@@ -81,6 +91,19 @@ class BackgroundTask:
                         await self.service.stop_foreground_service()
                 except Exception as exc:
                     self.error = self.error or exc
+
+    async def _finish_callback(self, callback):
+        cleanup = self._cleanup = asyncio.create_task(self._invoke(callback))
+        try:
+            done, _ = await asyncio.wait({cleanup}, timeout=self._cleanup_timeout)
+            if not done:
+                raise TimeoutError("on_stop timed out")
+            cleanup.result()
+        finally:
+            if not cleanup.done():
+                cleanup.cancel()
+                cleanup.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+            self._cleanup = None
 
     async def stop(self) -> None:
         """Cancel work and await cleanup once."""
@@ -91,7 +114,7 @@ class BackgroundTask:
             if event is not None and event.data != self.service._owner:
                 return
             supervisor = self._task
-            if not self.running or supervisor is asyncio.current_task():
+            if not self.running or asyncio.current_task() in (supervisor, self._cleanup):
                 return
             if self._work is not None and not self._work.cancelling():
                 self._work.cancel()
@@ -121,6 +144,10 @@ class BackgroundTasks:
         self.errors = {}
         self._empty = asyncio.Event()
         self._lock = asyncio.Lock()
+
+    @property
+    def error(self):
+        return self._runner.error
 
     @property
     def running(self):
@@ -195,6 +222,8 @@ class BackgroundTasks:
         async with self._lock:
             if not self._tasks:
                 await self._runner.stop()
+                if self.error is not None:
+                    raise self.error
 
     async def on_session_close(self, event=None):
         await self._runner.on_session_close(event)

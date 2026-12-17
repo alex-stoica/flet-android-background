@@ -84,6 +84,16 @@ class SchedulingTests(unittest.IsolatedAsyncioTestCase):
         service.stop_foreground_service.assert_awaited_once()
         self.assertEqual(group.running, ())
 
+    async def test_group_exposes_native_stop_failure(self):
+        service = AsyncMock()
+        failure = RuntimeError("native stop failed")
+        service.stop_foreground_service.side_effect = failure
+        group = BackgroundTasks(service)
+        await group.start("one", asyncio.Event().wait)
+        with self.assertRaisesRegex(RuntimeError, "native stop failed"):
+            await group.stop()
+        self.assertIs(group.error, failure)
+
     async def test_failed_member_and_native_stop(self):
         from types import SimpleNamespace
         service = AsyncMock()

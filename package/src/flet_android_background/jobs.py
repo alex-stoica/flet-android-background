@@ -68,6 +68,8 @@ class WorkSpec:
 
 
 def handler_name(handler) -> str:
+    if inspect.isgeneratorfunction(handler) or inspect.isasyncgenfunction(handler):
+        raise ValueError("Workers must not yield")
     name = handler if isinstance(handler, str) else (
         f"{handler.__module__}:{handler.__qualname__}" if inspect.isfunction(handler) else ""
     )
@@ -99,7 +101,9 @@ def run_worker():
         item = WorkItem(job["id"], job["attempt"], json.loads(job["payload"]))
         result = getattr(import_module(module), function)(item)
         if inspect.isawaitable(result):
-            asyncio.run(result)
+            result = asyncio.run(result)
+        if inspect.isgenerator(result) or inspect.isasyncgen(result):
+            raise TypeError("Worker returned a generator")
         outcome = "success"
     except RetryWork:
         outcome = "retry"

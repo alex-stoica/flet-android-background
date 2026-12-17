@@ -1,7 +1,7 @@
 import asyncio
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from flet_android_background import BackgroundTask
 
@@ -11,6 +11,25 @@ class BackgroundTaskTests(unittest.IsolatedAsyncioTestCase):
         self.service = AsyncMock()
         self.service._owner = 'current'
         self.runner = BackgroundTask(self.service)
+
+    def test_stop_subscribed_at_registration(self):
+        with patch("flet_android_background.ForegroundService") as service:
+            runner = BackgroundTask()
+        service.assert_called_once_with(on_stopped=runner._stopped)
+
+    async def test_second_runner_cannot_steal_stop(self):
+        await self.runner.start(asyncio.Event().wait)
+        with self.assertRaises(ValueError):
+            BackgroundTask(self.service)
+        await self.service.on_stopped(SimpleNamespace(data="current"))
+        self.assertFalse(self.runner.running)
+
+    async def test_blocked_cleanup_releases_native_service(self):
+        self.runner._cleanup_timeout = .02
+        await self.runner.start(asyncio.Event().wait, on_stop=asyncio.Event().wait)
+        await asyncio.wait_for(self.runner.stop(), 1)
+        self.service.stop_foreground_service.assert_awaited_once()
+        self.assertIsInstance(self.runner.error, TimeoutError)
 
     async def test_concurrent_start_and_stop(self):
         cleanup = AsyncMock()
