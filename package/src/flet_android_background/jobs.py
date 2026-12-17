@@ -24,6 +24,24 @@ class WorkItem:
     attempt: int
     payload: dict
 
+    def progress(self, percent: int):
+        if type(percent) is not int or not 0 <= percent <= 100:
+            raise ValueError("Invalid percentage")
+        _report("progress", str(percent))
+
+    def set_result(self, value):
+        data = json.dumps(value, allow_nan=False)
+        if len(data) > 8192 or json.loads(data) != value:
+            raise ValueError("Expected up to 8 KiB of lossless JSON")
+        _report("output", data)
+
+
+def _report(kind, data):
+    path = Path(os.environ["FLET_PYTHON_WORK_RESULT"] + "." + kind)
+    tmp = path.with_suffix("." + kind + ".tmp")
+    tmp.write_text(data, encoding="ascii")
+    tmp.replace(path)
+
 
 Handler = str | Callable[[WorkItem], Awaitable[None] | None]
 AndroidEvent = Literal["boot", "time_changed", "timezone_changed", "locale_changed"]
@@ -41,6 +59,9 @@ class WorkSpec:
     requires_wifi: bool = False
     requires_charging: bool = False
     battery_not_low: bool = False
+    tag: str | None = None
+    backoff_seconds: int = 10
+    backoff_policy: Literal["linear", "exponential"] = "exponential"
 
     def arguments(self) -> dict:
         delay = self.delay_seconds
@@ -51,6 +72,16 @@ class WorkSpec:
         if self.payload is not None and not isinstance(self.payload, dict):
             raise TypeError("payload must be a dictionary")
         options = {}
+        if self.tag is not None:
+            if not isinstance(self.tag, str) or not self.tag.strip() or len(self.tag) > 160:
+                raise ValueError("Invalid tag")
+            options["tag"] = self.tag
+        if type(self.backoff_seconds) is not int or not 10 <= self.backoff_seconds <= 18000:
+            raise ValueError("Backoff must be 10–18000 seconds")
+        if self.backoff_policy not in ("linear", "exponential"):
+            raise ValueError("Invalid backoff policy")
+        if self.backoff_seconds != 10 or self.backoff_policy != "exponential":
+            options.update(backoff=self.backoff_seconds, linear=self.backoff_policy == "linear")
         for key, value in (("wifi", self.requires_wifi), ("charging", self.requires_charging),
                            ("battery", self.battery_not_low), ("network", self.requires_network)):
             if type(value) is not bool:
@@ -97,6 +128,8 @@ def runtime_context():
 def run_worker():
     try:
         job = json.loads(os.environ["FLET_PYTHON_WORK"])
+        if job.get("handshake"):
+            _report("ready", "1")
         module, function = handler_name(job["handler"]).split(":")
         item = WorkItem(job["id"], job["attempt"], json.loads(job["payload"]))
         result = getattr(import_module(module), function)(item)

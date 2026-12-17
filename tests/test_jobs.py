@@ -16,7 +16,8 @@ def generate(item):
 
 async def finish(item):
     await asyncio.sleep(0)
-    Path(os.environ["FLET_PYTHON_WORK_RESULT"]).with_suffix(".ran").touch()
+    item.progress(75)
+    item.set_result(item.payload)
     assert item == WorkItem("id", 2, {"text": "é"})
 
 
@@ -43,15 +44,30 @@ class PersistentWorkTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "result"
             for name, outcome in (("finish", "success"), ("retry", "retry"), ("absent", "failure"), ("generate", "failure")):
-                job = {"id": "id", "attempt": 2, "handler": f"{__name__}:{name}",
+                job = {"id": "id", "attempt": 2, "handshake": True, "handler": f"{__name__}:{name}",
                        "payload": json.dumps({"text": "é"})}
                 env = {"FLET_PYTHON_WORK": json.dumps(job), "FLET_PYTHON_WORK_RESULT": str(path)}
                 with patch.dict(os.environ, env), patch("traceback.print_exc"):
                     run_worker()
                 if name == "finish":
-                    self.assertTrue(path.with_suffix(".ran").exists())
+                    self.assertEqual(path.with_suffix(".ready").read_text(), "1")
+                    self.assertEqual(path.with_suffix(".progress").read_text(), "75")
+                    self.assertEqual(json.loads(path.with_suffix(".output").read_text()), json.loads(job["payload"]))
                 self.assertEqual(path.read_text(), outcome)
                 self.assertFalse(path.with_suffix(".tmp").exists())
+
+    async def test_named_job_options_and_results(self):
+        service = ForegroundService()
+        with patch.object(ForegroundService, "_call", new_callable=AsyncMock) as call:
+            await service.enqueue_work(finish, tag="sync", unique_name="daily", replace=True,
+                                       backoff_seconds=15, backoff_policy="linear")
+            options = call.await_args.kwargs
+            self.assertTrue(options["replace"] and options["linear"])
+            self.assertEqual((options["tag"], options["backoff"]), ("sync", 15))
+            call.return_value = [{"result": '{"saved":true}', "progress": 75}]
+            self.assertEqual((await service.find_work(tag="sync"))[0]["result"], {"saved": True})
+            with self.assertRaises(ValueError):
+                await service.cancel_matching(name="daily", tag="sync")
 
     async def test_enqueue(self):
         with patch.object(ForegroundService, "_call", new_callable=AsyncMock, return_value="id") as call:

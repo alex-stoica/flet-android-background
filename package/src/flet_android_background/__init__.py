@@ -1,9 +1,11 @@
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 
 from .service import ForegroundService
 from .jobs import AndroidEvent, Handler, RetryWork, WorkItem, WorkSpec, WorkState
 
+_cleanup_owner = ContextVar("cleanup_owner", default=None)
 Callback = Callable[[], Awaitable[None]]
 
 
@@ -19,6 +21,10 @@ class BackgroundTask:
         self._work: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
         self._session_closed = False
+        self._draining = set()
+        self._callbacks = set()
+        self._cancel_requested = asyncio.Event()
+        self._generation = 0
         if service is None:
             self.service = ForegroundService(on_stopped=self._stopped)
         else:
@@ -38,8 +44,10 @@ class BackgroundTask:
         """Start once after notification permission; duplicates return False."""
         async with self._lock:
             self._check_session()
-            if self.running:
+            if self.running or self._draining:
                 return False
+            self._generation += 1
+            self._cancel_requested = asyncio.Event()
             self.error = None
             starting = asyncio.create_task(self._start_native(notification))
             try:
@@ -68,18 +76,41 @@ class BackgroundTask:
         try:
             self.error = await starting
             if self.error is None and not self._session_closed:
-                await self.service.stop_foreground_service()
+                await self._stop_native()
         except Exception as exc:
             self.error = exc
 
+    def _track(self, task, *, callback=False):
+        pending = self._callbacks if callback else self._draining
+        pending.add(task)
+
+        def done(future):
+            pending.discard(future)
+            if not future.cancelled():
+                future.exception()
+        task.add_done_callback(done)
+
+    async def _stop_native(self):
+        stop = asyncio.create_task(self.service.stop_foreground_service())
+        if not (await asyncio.wait({stop}, timeout=self._cleanup_timeout))[0]:
+            self._track(stop)
+            raise TimeoutError("Native stop pending")
+        stop.result()
+
     async def _run(self, work: asyncio.Task[None], on_stop: Callback | None):
+        signal = asyncio.create_task(self._cancel_requested.wait())
         try:
-            await work
+            await asyncio.wait({work, signal}, return_when=asyncio.FIRST_COMPLETED)
+            if not work.done() and not (await asyncio.wait({work}, timeout=self._cleanup_timeout))[0]:
+                self._track(work)
+                raise TimeoutError("Work cancellation pending")
+            work.result()
         except asyncio.CancelledError:
             pass
         except Exception as exc:
             self.error = exc
         finally:
+            signal.cancel()
             try:
                 if on_stop is not None:
                     await self._finish_callback(on_stop)
@@ -88,12 +119,16 @@ class BackgroundTask:
             finally:
                 try:
                     if not self._session_closed:
-                        await self.service.stop_foreground_service()
+                        await self._stop_native()
                 except Exception as exc:
                     self.error = self.error or exc
 
     async def _finish_callback(self, callback):
-        cleanup = self._cleanup = asyncio.create_task(self._invoke(callback))
+        async def invoke():
+            _cleanup_owner.set((self, self._generation))
+            await callback()
+
+        cleanup = self._cleanup = asyncio.create_task(invoke())
         try:
             done, _ = await asyncio.wait({cleanup}, timeout=self._cleanup_timeout)
             if not done:
@@ -102,7 +137,7 @@ class BackgroundTask:
         finally:
             if not cleanup.done():
                 cleanup.cancel()
-                cleanup.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+                self._track(cleanup, callback=True)
             self._cleanup = None
 
     async def stop(self) -> None:
@@ -111,11 +146,17 @@ class BackgroundTask:
 
     async def _stop(self, event=None):
         async with self._lock:
+            caller = _cleanup_owner.get()
+            if caller is not None and caller[0] is self and (
+                caller[1] != self._generation or self._cleanup is not None
+            ):
+                return
             if event is not None and event.data != self.service._owner:
                 return
             supervisor = self._task
             if not self.running or asyncio.current_task() in (supervisor, self._cleanup):
                 return
+            self._cancel_requested.set()
             if self._work is not None and not self._work.cancelling():
                 self._work.cancel()
             if self._work is asyncio.current_task():
@@ -161,7 +202,8 @@ class BackgroundTasks:
                 await self._runner.stop()
                 self._empty.clear()
                 ready = asyncio.Event()
-                await self._runner.start(lambda: self._watch(ready), **self._notification)
+                if not await self._runner.start(lambda: self._watch(ready), **self._notification):
+                    return False
                 starting = asyncio.create_task(ready.wait())
                 try:
                     await asyncio.wait((starting, self._runner._task),
@@ -211,7 +253,10 @@ class BackgroundTasks:
             current.cancel()
             await asyncio.sleep(0)
         if pending:
-            await asyncio.wait(pending)
+            _, remaining = await asyncio.wait(pending, timeout=self._runner._cleanup_timeout)
+            if remaining:
+                self._runner.error = TimeoutError("Group cancellation pending")
+                self._runner._cancel_requested.set()
 
     async def stop(self, name=None):
         async with self._lock:

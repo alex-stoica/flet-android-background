@@ -35,9 +35,21 @@ def configure_android_project(project: str | Path, *, service_type: str,
             NAME: "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE",
             f"{{{ANDROID}}}value": subtype.strip(),
         })
+    ET.register_namespace("flet", "urn:flet:background")
     suffix = TYPES[service_type]
+    prefix = "android.permission.FOREGROUND_SERVICE_"
+    for item in list(manifest.findall("uses-permission")):
+        name = item.get(NAME, "")
+        if item.get("{urn:flet:background}owner") != SERVICE:
+            continue
+        category = next((k for k, v in TYPES.items() if v and name == prefix + v), None)
+        if category and category != service_type and not any(
+            category in s.get(f"{{{ANDROID}}}foregroundServiceType", "").split("|")
+            for s in application.findall("service") if s is not service
+        ):
+            manifest.remove(item)
     if suffix:
         permission = f"android.permission.FOREGROUND_SERVICE_{suffix}"
         if not any(p.get(NAME) == permission for p in manifest.findall("uses-permission")):
-            ET.SubElement(manifest, "uses-permission", {NAME: permission})
+            ET.SubElement(manifest, "uses-permission", {NAME: permission, "{urn:flet:background}owner": SERVICE})
     tree.write(path, encoding="utf-8", xml_declaration=True)

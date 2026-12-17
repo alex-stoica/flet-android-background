@@ -76,6 +76,30 @@ final class PersistentWork {
             CalendarJobs.cancel(context, call.argument("name"));
             return null;
         }
+        if ("cancel_matching".equals(call.method) || "find_work".equals(call.method)) {
+            String name = call.hasArgument("name") ? "flet:" + call.argument("name") : null;
+            String tag = call.hasArgument("tag") ? "flet-tag:" + call.argument("tag") : null;
+            if ("cancel_matching".equals(call.method)) {
+                if (name != null) manager.cancelUniqueWork(name).getResult().get();
+                else manager.cancelAllWorkByTag(tag).getResult().get();
+                return null;
+            }
+            List<WorkInfo> rows = name != null ? manager.getWorkInfosForUniqueWork(name).get()
+                : tag != null ? manager.getWorkInfosByTag(tag).get()
+                : java.util.Collections.singletonList(manager.getWorkInfoById(UUID.fromString(call.argument("id"))).get());
+            List<Map<String,Object>> result = new ArrayList<>();
+            for (WorkInfo info : rows) {
+                if (info == null) continue;
+                Map<String,Object> row = new HashMap<>();
+                row.put("id", info.getId().toString());
+                row.put("state", info.getState().name());
+                row.put("progress", info.getProgress().getInt("percent", -1));
+                row.put("result", info.getOutputData().getString("result"));
+                row.put("stop_reason", info.getStopReason());
+                result.add(row);
+            }
+            return result;
+        }
         if ("cancel_work".equals(call.method) || "work_state".equals(call.method)) {
             UUID id = UUID.fromString(call.argument("id"));
             if ("cancel_work".equals(call.method)) {
@@ -130,7 +154,7 @@ final class PersistentWork {
                 for (Map<String, Object> step : steps) {
                     chain.add(request(new JSONObject(step)).addTag("step:" + chain.size()).build());
                 }
-                return enqueue(manager, chain, call.argument("unique"));
+                return enqueue(manager, chain, call.argument("unique"), false);
             }
             payload = call.argument("payload");
         }
@@ -152,7 +176,7 @@ final class PersistentWork {
             return true;
         }
         OneTimeWorkRequest work = request(new JSONObject((Map<?, ?>)call.arguments)).addTag("step:0").build();
-        return enqueue(manager, java.util.Collections.singletonList(work), call.argument("unique")).get(0);
+        return enqueue(manager, java.util.Collections.singletonList(work), call.argument("unique"), Boolean.TRUE.equals(call.argument("replace"))).get(0);
     }
 
     private static SharedPreferences.Editor register(Context context, MethodCall call) throws Exception {
@@ -184,12 +208,16 @@ final class PersistentWork {
         } else if (args.optBoolean("network")) {
             rules.setRequiredNetworkType(NetworkType.CONNECTED);
         }
-        return worker(input(args.getString("handler"), args.getString("payload"), args.getInt("attempts")))
+        OneTimeWorkRequest.Builder builder = worker(input(args.getString("handler"), args.getString("payload"), args.getInt("attempts")));
+        if (args.has("tag")) builder.addTag("flet-tag:" + args.getString("tag"));
+        if (args.has("backoff")) builder.setBackoffCriteria(args.optBoolean("linear") ? BackoffPolicy.LINEAR :
+            BackoffPolicy.EXPONENTIAL, args.getLong("backoff"), TimeUnit.SECONDS);
+        return builder
             .setInitialDelay(args.getLong("delay_ms"), TimeUnit.MILLISECONDS).setConstraints(rules.build());
     }
 
     private static List<String> enqueue(WorkManager manager, List<OneTimeWorkRequest> jobs,
-                                        String name) throws Exception {
+                                        String name, boolean replace) throws Exception {
         List<String> ids = new ArrayList<>();
         if (name != null) {
             name = "flet:" + name;
@@ -202,14 +230,14 @@ final class PersistentWork {
                     if (tag.startsWith("step:")) steps.put(Integer.parseInt(tag.substring(5)), info.getId().toString());
                 }
             }
-            if (active) {
+            if (active && !replace) {
                 if (steps.size() != jobs.size()) throw new IllegalArgumentException("Name has a different chain length");
                 for (int i = 0; i < jobs.size(); i++) ids.add(steps.get(i));
                 return ids;
             }
         }
         WorkContinuation chain = name == null ? manager.beginWith(jobs.get(0))
-            : manager.beginUniqueWork(name, ExistingWorkPolicy.KEEP, jobs.get(0));
+            : manager.beginUniqueWork(name, replace ? ExistingWorkPolicy.REPLACE : ExistingWorkPolicy.KEEP, jobs.get(0));
         for (int i = 1; i < jobs.size(); i++) chain = chain.then(jobs.get(i));
         chain.enqueue().getResult().get();
         for (OneTimeWorkRequest job : jobs) ids.add(job.getId().toString());

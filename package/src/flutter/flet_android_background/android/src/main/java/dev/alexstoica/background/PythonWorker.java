@@ -17,6 +17,10 @@ import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.io.File;
+import java.io.BufferedReader;
+import java.io.FileReader;
+import androidx.work.Data;
 import java.util.concurrent.locks.ReentrantLock;
 
 public final class PythonWorker extends Worker {
@@ -24,12 +28,14 @@ public final class PythonWorker extends Worker {
     private final CountDownLatch finished = new CountDownLatch(1);
     private final CountDownLatch dead = new CountDownLatch(1);
     private volatile String outcome = "retry";
+    private Data output = Data.EMPTY;
+    private final CountDownLatch connected = new CountDownLatch(1);
 
     public PythonWorker(@NonNull Context context, @NonNull WorkerParameters parameters) {
         super(context, parameters);
     }
 
-    @Override public void onStopped() { finished.countDown(); }
+    @Override public void onStopped() { connected.countDown(); finished.countDown(); }
 
     @NonNull @Override public Result doWork() {
         Context context = getApplicationContext();
@@ -71,8 +77,9 @@ public final class PythonWorker extends Worker {
             SharedPreferences.Editor edit = prefs.edit().remove("wait:" + id);
             if (notification) edit.remove("work-" + id);
             edit.commit();
+            prefs.edit().putLong("lastSuccess", System.currentTimeMillis()).apply();
             WorkEvents.record(context, id, attempt, "success");
-            return Result.success();
+            return Result.success(output);
         }
         if (shouldRetry(outcome, notification, attempt, limit)) {
             WorkEvents.record(context, id, attempt, "retry");
@@ -97,6 +104,11 @@ public final class PythonWorker extends Worker {
         long install = PersistentWork.installTime(context);
         boolean refresh = prefs.getLong("install", -1) != install;
         Bundle job = new Bundle();
+        String fileName = "flet-worker-" + getId() + "-" + System.nanoTime();
+        File marker = new File(context.getCacheDir(), fileName + ".ready");
+        File progress = new File(context.getCacheDir(), fileName + ".progress");
+        File result = new File(context.getCacheDir(), fileName + ".output");
+        job.putString("resultName", fileName);
         job.putString("handler", getInputData().getString("handler"));
         job.putString("payload", getInputData().getString("payload"));
         job.putString("id", getId().toString());
@@ -115,6 +127,8 @@ public final class PythonWorker extends Worker {
         }));
         ServiceConnection connection = new ServiceConnection() {
             public void onServiceConnected(ComponentName name, IBinder binder) {
+                connected.countDown();
+                if (isStopped()) return;
                 try {
                     binder.linkToDeath(() -> { dead.countDown(); finished.countDown(); }, 0);
                     Message request = Message.obtain();
@@ -127,11 +141,46 @@ public final class PythonWorker extends Worker {
             public void onBindingDied(ComponentName name) { finished.countDown(); }
             public void onNullBinding(ComponentName name) { finished.countDown(); }
         };
-        if (!context.bindService(new Intent(context, PythonJobService.class), connection, Context.BIND_AUTO_CREATE)) return;
-        try { finished.await(9, TimeUnit.MINUTES); }
-        finally {
-            context.unbindService(connection);
-            dead.await(5, TimeUnit.SECONDS);
+        boolean bound = false;
+        try {
+            bound = context.bindService(new Intent(context, PythonJobService.class), connection, Context.BIND_AUTO_CREATE);
+            if (!bound || !connected.await(10, TimeUnit.SECONDS) || isStopped()) return;
+            long deadline = android.os.SystemClock.elapsedRealtime() + 60000;
+            boolean ready = false;
+            int last = -1;
+            do {
+                if (!ready && marker.exists()) {
+                    ready = true;
+                    prefs.edit().putLong("startedVersion", install).putLong("lastStart", System.currentTimeMillis()).apply();
+                    deadline = android.os.SystemClock.elapsedRealtime() + 480000;
+                }
+                if (progress.exists()) {
+                    int percent = Integer.parseInt(read(progress));
+                    if (percent != last) setProgressAsync(new Data.Builder().putInt("percent", percent).build());
+                    last = percent;
+                }
+                if (finished.getCount() == 0) break;
+                if (android.os.SystemClock.elapsedRealtime() >= deadline) {
+                    WorkEvents.record(context, getId().toString(), attempt, ready ? "execution_timeout" : "startup_timeout");
+                    return;
+                }
+                finished.await(250, TimeUnit.MILLISECONDS);
+            } while (true);
+            if ("success".equals(outcome) && result.exists())
+                output = new Data.Builder().putString("result", read(result)).build();
+        } finally {
+            try { context.unbindService(connection); } catch (IllegalArgumentException ignored) {}
+            if (bound && connected.getCount() == 0) dead.await(5, TimeUnit.SECONDS);
+            for (File file : new File[]{marker, progress, result}) {
+                file.delete();
+                new File(file + ".tmp").delete();
+            }
+        }
+    }
+
+    private static String read(File path) throws java.io.IOException {
+        try (BufferedReader reader = new BufferedReader(new FileReader(path))) {
+            return reader.readLine();
         }
     }
 }

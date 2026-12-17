@@ -17,6 +17,7 @@ public class TaskService extends Service {
     static BackgroundPlugin owner;
     private static final String CHANNEL = "python_background";
     private WifiManager.WifiLock wifiLock;
+    private int notification;
     private PowerManager.WakeLock cpuLock;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable expireCpuLock = this::stopSelf;
@@ -30,6 +31,9 @@ public class TaskService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && "stop".equals(intent.getAction()) && notification != 0) {
+            PersistentWork.preferences(this).edit().putBoolean("paused:" + notification, true).commit();
+        }
         if (owner == null || intent == null || "stop".equals(intent.getAction())) {
             stopSelf();
             return START_NOT_STICKY;
@@ -44,6 +48,7 @@ public class TaskService extends Service {
             } else {
                 builder = new Notification.Builder(this);
             }
+            notification = intent.getIntExtra("id", 1);
             PendingIntent stop = PendingIntent.getService(this, 0,
                 new Intent(this, TaskService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
             Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());

@@ -2,6 +2,7 @@ from collections.abc import Iterable
 from typing import Literal
 
 import flet as ft
+import json
 
 from .jobs import AndroidEvent, Handler, WorkSpec, WorkState, handler_name, runtime_context
 
@@ -10,15 +11,21 @@ class _Scheduling:
     async def enqueue_work(self, handler: Handler, payload: dict | None = None, *, delay_seconds: float = 0,
                            requires_network: bool = False, max_attempts: int = 3, unique_name: str | None = None,
                            requires_wifi: bool = False, requires_charging: bool = False,
-                           battery_not_low: bool = False) -> str:
+                           battery_not_low: bool = False, tag=None, replace=False,
+                           backoff_seconds=10, backoff_policy="exponential") -> str:
         """Queue handler(WorkItem). Return its ID."""
         spec = WorkSpec(handler, payload, delay_seconds=delay_seconds, max_attempts=max_attempts,
                         requires_network=requires_network, requires_wifi=requires_wifi,
-                        requires_charging=requires_charging, battery_not_low=battery_not_low)
-        return await self.submit(spec, unique_name=unique_name)
+                        requires_charging=requires_charging, battery_not_low=battery_not_low, tag=tag,
+                        backoff_seconds=backoff_seconds, backoff_policy=backoff_policy)
+        return await self.submit(spec, unique_name=unique_name, replace=replace)
 
-    async def submit(self, spec: WorkSpec, *, unique_name: str | None = None) -> str:
+    async def submit(self, spec: WorkSpec, *, unique_name: str | None = None, replace=False) -> str:
         options = spec.arguments()
+        if replace:
+            if not unique_name or replace is not True:
+                raise ValueError("Replacement requires a unique name")
+            options["replace"] = True
         if unique_name is not None:
             options["unique"] = _name(unique_name)
         return await self._call("enqueue_work", **options, runtime=runtime_context())
@@ -68,6 +75,21 @@ class _Scheduling:
     async def work_state(self, work_id: str) -> WorkState | None:
         return await self._call("work_state", id=work_id)
 
+    async def find_work(self, *, name=None, tag=None, work_id=None):
+        keys = {k: _name(v) for k, v in (("name", name), ("tag", tag), ("id", work_id)) if v is not None}
+        if len(keys) != 1:
+            raise ValueError("Provide one work selector")
+        rows = await self._call("find_work", **keys)
+        for row in rows:
+            if row.get("result") is not None:
+                row["result"] = json.loads(row["result"])
+        return rows
+
+    async def cancel_matching(self, *, name=None, tag=None):
+        if (name is None) == (tag is None):
+            raise ValueError("Provide a name or tag")
+        await self._call("cancel_matching", **({"name": _name(name)} if name is not None else {"tag": _name(tag)}))
+
     async def cancel_work(self, work_id: str) -> None:
         await self._call("cancel_work", id=work_id)
 
@@ -93,6 +115,9 @@ class ForegroundService(_Scheduling, ft.Service):
         if isinstance(result, dict) and "error" in result:
             raise RuntimeError(result["error"])
         return result
+
+    async def resume_allowed(self, notification_id: int) -> bool:
+        return await self._call("resume_allowed", id=notification_id)
 
     async def request_permissions(self) -> bool:
         return await self._call("permission")

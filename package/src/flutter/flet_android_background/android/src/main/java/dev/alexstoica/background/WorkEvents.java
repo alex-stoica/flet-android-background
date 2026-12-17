@@ -84,7 +84,12 @@ public final class WorkEvents extends BroadcastReceiver {
         out.put("idle", power.isDeviceIdleMode());
         out.put("battery_optimized", !power.isIgnoringBatteryOptimizations(context.getPackageName()));
         out.put("notifications_enabled", context.getSystemService(NotificationManager.class).areNotificationsEnabled());
-        out.put("runtime_ready", PersistentWork.preferences(context).getLong("install", -1) == PersistentWork.installTime(context));
+        android.content.SharedPreferences runtime = PersistentWork.preferences(context);
+        long version = PersistentWork.installTime(context);
+        out.put("runtime_configured", runtime.getLong("install", -1) == version);
+        out.put("runtime_ready", runtime.getLong("startedVersion", -1) == version);
+        out.put("last_python_start", runtime.getLong("lastStart", 0));
+        out.put("last_python_success", runtime.getLong("lastSuccess", 0));
         if (Build.VERSION.SDK_INT >= 28) {
             out.put("background_restricted", context.getSystemService(ActivityManager.class).isBackgroundRestricted());
             out.put("standby_bucket", context.getSystemService(UsageStatsManager.class).getAppStandbyBucket());

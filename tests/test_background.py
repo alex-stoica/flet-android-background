@@ -31,6 +31,27 @@ class BackgroundTaskTests(unittest.IsolatedAsyncioTestCase):
         self.service.stop_foreground_service.assert_awaited_once()
         self.assertIsInstance(self.runner.error, TimeoutError)
 
+    async def test_timed_out_cleanup_cannot_stop_next_run(self):
+        self.runner._cleanup_timeout = 0.02
+        release, finished = asyncio.Event(), asyncio.Event()
+
+        async def cleanup():
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await release.wait()
+                await self.runner.stop()
+                finished.set()
+
+        await self.runner.start(asyncio.Event().wait, on_stop=cleanup)
+        await self.runner.stop()
+        self.assertIsInstance(self.runner.error, TimeoutError)
+        self.assertTrue(await self.runner.start(asyncio.Event().wait))
+        release.set()
+        await asyncio.wait_for(finished.wait(), 1)
+        self.assertTrue(self.runner.running)
+        await self.runner.stop()
+
     async def test_concurrent_start_and_stop(self):
         cleanup = AsyncMock()
         work = asyncio.Event().wait

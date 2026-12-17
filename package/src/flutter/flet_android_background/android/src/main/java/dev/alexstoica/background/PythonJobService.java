@@ -42,7 +42,8 @@ public final class PythonJobService extends Service {
             FlutterCallbackInformation bridge = handle == 0 ? null : FlutterCallbackInformation.lookupCallbackInformation(handle);
             job.put("bridge", bridge != null && "workerNotifications".equals(bridge.callbackName) ? handle : 0L);
             job.put("refresh", args.getBoolean("refresh"));
-            resultFile = new File(getCacheDir(), "flet-worker-" + args.getString("id") + "-" + args.getInt("attempt") + "-" + System.nanoTime());
+            resultFile = new File(getCacheDir(), args.getString("resultName"));
+            job.put("handshake", true);
             job.put("result", resultFile.getAbsolutePath());
             new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), "flet_android_background/worker")
                 .setMethodCallHandler((call, result) -> {

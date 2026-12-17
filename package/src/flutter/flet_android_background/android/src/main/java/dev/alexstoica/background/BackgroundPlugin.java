@@ -53,10 +53,17 @@ public class BackgroundPlugin implements FlutterPlugin, ActivityAware,
                 case "notification_bridge":
                 case "enqueue_work":
                 case "cancel_work":
+                case "cancel_matching":
+                case "find_work":
                 case "work_state":
                 case "notification_work":
                 case "dispatch_notification":
                     PersistentWork.handle(context, call, result);
+                    break;
+                case "resume_allowed":
+                    int id = TaskService.notificationId(call.argument("id"));
+                    result.success(!PersistentWork.preferences(context).getBoolean("paused:" + id, false)
+                        && context.getSystemService(android.app.NotificationManager.class).areNotificationsEnabled());
                     break;
                 case "permission":
                     if (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(
@@ -85,6 +92,7 @@ public class BackgroundPlugin implements FlutterPlugin, ActivityAware,
                             : ((Number) call.argument("cpu_lock_timeout")).longValue());
                     token = call.argument("owner");
                     if (token == null) throw new IllegalArgumentException("Missing service owner");
+                    PersistentWork.preferences(context).edit().remove("paused:" + intent.getIntExtra("id", 1)).commit();
                     TaskService.owner = this;
                     starting = result;
                     try {
