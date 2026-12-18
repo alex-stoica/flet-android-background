@@ -84,6 +84,34 @@ class SchedulingTests(unittest.IsolatedAsyncioTestCase):
         service.stop_foreground_service.assert_awaited_once()
         self.assertEqual(group.running, ())
 
+    async def test_slow_member_cannot_stop_peer(self):
+        service = AsyncMock()
+        group = BackgroundTasks(service)
+        group._runner._cleanup_timeout = 0.03
+        release, started = asyncio.Event(), asyncio.Event()
+
+        async def slow():
+            try:
+                started.set()
+                await asyncio.Event().wait()
+            finally:
+                await release.wait()
+
+        await group.start("slow", slow)
+        await group.start("peer", asyncio.Event().wait)
+        await started.wait()
+        try:
+            with self.assertRaises(TimeoutError):
+                await group.stop("slow")
+            await asyncio.sleep(0.08)
+            service.stop_foreground_service.assert_not_called()
+            self.assertIn("peer", group.running)
+            self.assertIsNone(group.error)
+        finally:
+            release.set()
+            await group.stop()
+        service.stop_foreground_service.assert_awaited_once()
+
     async def test_group_exposes_native_stop_failure(self):
         service = AsyncMock()
         failure = RuntimeError("native stop failed")

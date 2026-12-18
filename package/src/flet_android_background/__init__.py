@@ -237,7 +237,7 @@ class BackgroundTasks:
         finally:
             await self._cancel(tuple(self._tasks.values()))
 
-    async def _cancel(self, tasks):
+    async def _cancel(self, tasks, *, name=None):
         current = asyncio.current_task()
         member = current in self._tasks.values()
         pending = []
@@ -255,6 +255,10 @@ class BackgroundTasks:
         if pending:
             _, remaining = await asyncio.wait(pending, timeout=self._runner._cleanup_timeout)
             if remaining:
+                if name is not None:
+                    error = TimeoutError(f"Cancellation pending for {name}")
+                    self.errors[name] = error
+                    raise error
                 self._runner.error = TimeoutError("Group cancellation pending")
                 self._runner._cancel_requested.set()
 
@@ -263,7 +267,7 @@ class BackgroundTasks:
             if name is not None and name not in self._tasks:
                 return
             tasks = tuple(self._tasks.values()) if name is None else (self._tasks[name],)
-        await self._cancel(tasks)
+        await self._cancel(tasks, name=name)
         async with self._lock:
             if not self._tasks:
                 await self._runner.stop()
