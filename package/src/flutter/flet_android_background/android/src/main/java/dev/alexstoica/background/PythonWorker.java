@@ -27,6 +27,7 @@ public final class PythonWorker extends Worker {
     private static final ReentrantLock slot = new ReentrantLock(true);
     private final CountDownLatch finished = new CountDownLatch(1);
     private final CountDownLatch dead = new CountDownLatch(1);
+    private volatile Thread waiting;
     private volatile String outcome = "retry";
     private Data output = Data.EMPTY;
     private final CountDownLatch connected = new CountDownLatch(1);
@@ -35,7 +36,13 @@ public final class PythonWorker extends Worker {
         super(context, parameters);
     }
 
-    @Override public void onStopped() { connected.countDown(); finished.countDown(); }
+    @Override public void onStopped() {
+        connected.countDown();
+        finished.countDown();
+        synchronized (this) {
+            if (waiting != null) waiting.interrupt();
+        }
+    }
 
     @NonNull @Override public Result doWork() {
         Context context = getApplicationContext();
@@ -52,10 +59,14 @@ public final class PythonWorker extends Worker {
                 return Result.success();
             }
             if (attempt <= limit) {
-                if (!slot.tryLock(2, TimeUnit.SECONDS)) {
-                    prefs.edit().putInt("wait:" + id, waits + 1).commit();
-                    WorkEvents.record(context, id, attempt, "busy");
-                    return Result.retry();
+                synchronized (this) {
+                    if (isStopped()) return Result.retry();
+                    waiting = Thread.currentThread();
+                }
+                try {
+                    slot.lockInterruptibly();
+                } finally {
+                    synchronized (this) { waiting = null; }
                 }
                 try {
                     if (!isStopped()) {

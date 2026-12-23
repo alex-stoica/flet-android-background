@@ -48,7 +48,7 @@ dev = [
 requires-dist = [
     { name = "flet", specifier = "==1.1.4" },
     { name = "flet-android-background", editable = "package" },
-    { name = "flet-android-notifications", specifier = "==0.12.0" },
+    { name = "flet-android-notifications", specifier = "==0.16.2" },
     { name = "msgpack", specifier = "==1.2.4" },
 ]
 
@@ -286,7 +286,7 @@ wheels = [
 
 [[package]]
 name = "flet-android-background"
-version = "0.2.1"
+version = "0.2.2"
 source = { editable = "package" }
 dependencies = [
     { name = "flet" },
@@ -297,15 +297,15 @@ requires-dist = [{ name = "flet", specifier = ">=1.1.2,<2.0.0" }]
 
 [[package]]
 name = "flet-android-notifications"
-version = "0.12.0"
+version = "0.16.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "flet" },
     { name = "tzdata" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ed/86/3a862e23d1c6b8017d8cff8e13f963800fa73f90d154a96571c5313902c7/flet_android_notifications-0.12.0.tar.gz", hash = "sha256:a93426fe5dab0f5965004fb381657559a8c53bef2f66ad3f0f5a89545ceed1f6", size = 22982, upload-time = "2026-10-08T11:38:26.818Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9b/7b/c0659caec03eb11563d4c96946e26dcaeb7e4693a4811eef719003cd0497/flet_android_notifications-0.16.2.tar.gz", hash = "sha256:96f93b6fe598cce79251899ac215709babfadbe6fb6d2f196866452c46e68775", size = 37897, upload-time = "2026-12-23T14:00:04.512Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8d/b1/70f2ff3a602f13dfa21b7f0e38215bbfc0569a630f07230a7e51adde000b/flet_android_notifications-0.12.0-py3-none-any.whl", hash = "sha256:665a1822bbe845300c176ebf2abe930e707b8418f57a52e86b18662deb15fbfb", size = 26159, upload-time = "2026-10-08T11:38:25.701Z" },
+    { url = "https://files.pythonhosted.org/packages/72/c0/9f99d332050edc811b75dc09687163ff05942ee213d084769666ac6d693d/flet_android_notifications-0.16.2-py3-none-any.whl", hash = "sha256:ae1f9abd647d6fb8ad02668d106404b799b8c11032d77ba054174e6626973e4a", size = 37617, upload-time = "2026-12-23T14:00:03.422Z" },
 ]
 
 [[package]]
